@@ -1,0 +1,272 @@
+name: ASTRAEA Advanced Geometry V0.108
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advanced-geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: O16-K Dependency Audit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libcgal-dev libs2-dev \
+            libgmp-dev libmpfr-dev libgeographiclib-dev
+          dpkg-query -W libcgal-dev libs2-dev \
+            libgeographiclib-dev libgmp-dev libmpfr-dev
+          g++ --version
+
+      - name: O16-L M P Exact Triangle Benchmark
+        run: |
+          cat > exact_test.cpp <<'EOF'
+          #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
+          #include <CGAL/Polygon_2.h>
+          #include <CGAL/number_utils.h>
+          #include <iostream>
+          #include <vector>
+          #include <cmath>
+
+          using K = CGAL::Exact_predicates_exact_constructions_kernel;
+          using P = K::Point_2;
+          using F = K::FT;
+          using Polygon = CGAL::Polygon_2<K>;
+
+          int main() {
+              std::vector<P> v = {
+                  P(1677262.8, -1604667.6),
+                  P(1681485.3331117614, -1597492.8020065625),
+                  P(1678945.5522468938, -1601808.3192969458)
+              };
+
+              Polygon original(v.begin(), v.end());
+
+              if (!original.is_simple() ||
+                  original.area() == F(0))
+                  return 1;
+
+              Polygon exact_dense;
+              Polygon rounded;
+
+              for (int i = 0; i < 3; ++i) {
+                  P a = v[i];
+                  P b = v[(i + 1) % 3];
+
+                  double length = std::hypot(
+                      CGAL::to_double(b.x() - a.x()),
+                      CGAL::to_double(b.y() - a.y()));
+
+                  int n = std::max(1,
+                      int(std::ceil(length / 1000.0)));
+
+                  for (int j = 0; j < n; ++j) {
+                      F t = F(j) / F(n);
+
+                      P p(
+                          a.x() + (b.x() - a.x()) * t,
+                          a.y() + (b.y() - a.y()) * t
+                      );
+
+                      exact_dense.push_back(p);
+
+                      rounded.push_back(P(
+                          CGAL::to_double(p.x()),
+                          CGAL::to_double(p.y())
+                      ));
+                  }
+              }
+
+              bool simple = exact_dense.is_simple();
+              bool area_equal =
+                  exact_dense.area() == original.area();
+
+              std::cout << std::boolalpha;
+              std::cout << "Original simple: "
+                        << original.is_simple() << "\n";
+              std::cout << "Exact vertices: "
+                        << exact_dense.size() << "\n";
+              std::cout << "Exact simple: "
+                        << simple << "\n";
+              std::cout << "Exact area preserved: "
+                        << area_equal << "\n";
+              std::cout << "Rounded simple: "
+                        << rounded.is_simple() << "\n";
+
+              if (!simple || !area_equal)
+                  return 1;
+
+              std::cout << "EXACT CONSTRUCTION PASS\n";
+              return 0;
+          }
+          EOF
+
+          g++ -std=c++17 -O2 exact_test.cpp \
+            -o exact_test -lgmp -lmpfr
+
+          ./exact_test
+
+      - name: O16-M Independent Rational Reference
+        run: |
+          python3 - <<'PY'
+          from fractions import Fraction as F
+          from math import hypot, ceil
+
+          raw = [
+              (1677262.8, -1604667.6),
+              (1681485.3331117614, -1597492.8020065625),
+              (1678945.5522468938, -1601808.3192969458)
+          ]
+
+          v = [(F(x), F(y)) for x, y in raw]
+
+          def area2(p):
+              return sum(
+                  a[0]*b[1] - b[0]*a[1]
+                  for a,b in zip(p, p[1:] + p[:1])
+              )
+
+          dense = []
+
+          for a,b in zip(v, v[1:] + v[:1]):
+              n = max(1, ceil(hypot(
+                  float(b[0]-a[0]),
+                  float(b[1]-a[1])
+              ) / 1000))
+
+              for j in range(n):
+                  t = F(j,n)
+                  dense.append((
+                      a[0] + (b[0]-a[0])*t,
+                      a[1] + (b[1]-a[1])*t
+                  ))
+
+          assert area2(v) != 0
+          assert area2(v) == area2(dense)
+          assert all(p in dense for p in v)
+
+          print("Rational vertices:", len(dense))
+          print("Exact area preserved: True")
+          print("Original vertices preserved: True")
+          print("RATIONAL REFERENCE PASS")
+          PY
+
+      - name: O16-N Spherical Topology
+        run: |
+          cat > spherical.cpp <<'EOF'
+          #include <s2/s2latlng.h>
+          #include <s2/s2loop.h>
+          #include <iostream>
+          #include <vector>
+
+          int main() {
+              std::vector<S2Point> points = {
+                  S2LatLng::FromDegrees(0,0).ToPoint(),
+                  S2LatLng::FromDegrees(0,90).ToPoint(),
+                  S2LatLng::FromDegrees(90,0).ToPoint()
+              };
+
+              S2Loop loop(points);
+              bool valid = loop.IsValid();
+
+              auto inside =
+                  S2LatLng::FromDegrees(30,45).ToPoint();
+              auto outside =
+                  S2LatLng::FromDegrees(-30,-45).ToPoint();
+
+              bool contains = loop.Contains(inside);
+              bool excludes = !loop.Contains(outside);
+
+              std::cout << std::boolalpha;
+              std::cout << "Loop valid: " << valid << "\n";
+              std::cout << "Interior accepted: "
+                        << contains << "\n";
+              std::cout << "Exterior excluded: "
+                        << excludes << "\n";
+              std::cout.precision(17);
+              std::cout << "S2_AREA_SR="
+                        << loop.GetArea() << "\n";
+
+              return valid && contains && excludes ? 0 : 1;
+          }
+          EOF
+
+          g++ -std=c++17 -O2 spherical.cpp \
+            -o spherical -ls2
+
+          ./spherical | tee spherical.log
+
+      - name: O16-O GeographicLib Cross-validation
+        run: |
+          cat > geographic.cpp <<'EOF'
+          #include <GeographicLib/Geodesic.hpp>
+          #include <GeographicLib/PolygonArea.hpp>
+          #include <iostream>
+          #include <cmath>
+
+          int main() {
+              const double R = 7645200.0;
+              GeographicLib::Geodesic g(R,0.0);
+              GeographicLib::PolygonArea poly(g);
+
+              poly.AddPoint(0,0);
+              poly.AddPoint(0,90);
+              poly.AddPoint(90,0);
+
+              double perimeter, area;
+              poly.Compute(false,true,perimeter,area);
+
+              double expected =
+                  R*R*std::acos(-1.0)/2.0;
+
+              double error =
+                  std::abs(area-expected)/expected;
+
+              std::cout.precision(17);
+              std::cout << "Geodesic area: "
+                        << area << "\n";
+              std::cout << "Relative error: "
+                        << error << "\n";
+              std::cout << "GEO_AREA_SR="
+                        << area/(R*R) << "\n";
+
+              return error <= 1e-12 ? 0 : 1;
+          }
+          EOF
+
+          g++ -std=c++17 -O2 geographic.cpp \
+            -o geographic -lGeographicLib
+
+          ./geographic | tee geographic.log
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def read(file, key):
+              for line in Path(file).read_text().splitlines():
+                  if line.startswith(key + "="):
+                      return float(line.split("=")[1])
+              raise RuntimeError("Missing measurement")
+
+          s2 = read("spherical.log", "S2_AREA_SR")
+          geo = read("geographic.log", "GEO_AREA_SR")
+
+          error = abs(s2-geo)/abs(geo)
+          print("Cross-engine relative error:", error)
+          assert error <= 1e-12
+          print("SPHERICAL AREA CROSS-CHECK PASS")
+          PY
+
+      - name: O16-Q Selection Gate Draft
+        run: |
+          echo "SYNTHETIC BENCHMARK COMPLETED"
+          echo "CF-086: OPEN"
+          echo "ENGINE SELECTION: DRAFT"
+          echo "MAIN ENGINE: UNCHANGED"
+          echo "AUTH-04: PRESERVED"
+          echo "AUTH-05-07: LOCKED"
+          echo "FINAL VALIDATION GATE: NOT PASSED"
