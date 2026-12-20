@@ -1,0 +1,84 @@
+name: ASTRAEA Geometry Benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  geometry-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Install Geometry Engines
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            libcgal-dev \
+            libs2-dev \
+            libgmp-dev \
+            libmpfr-dev \
+            libgeographiclib-dev
+
+      - name: Verify Dependencies
+        run: |
+          dpkg-query -W libcgal-dev libs2-dev libgeographiclib-dev
+          g++ --version
+
+      - name: Test CGAL EPECK
+        run: |
+          cat > cgal_test.cpp <<'EOF'
+          #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
+          #include <iostream>
+          int main() {
+              using K = CGAL::Exact_predicates_exact_constructions_kernel;
+              K::Point_2 a(0, 0), b(10, 0), c(0, 10);
+              if (CGAL::orientation(a,b,c) != CGAL::LEFT_TURN)
+                  return 1;
+              std::cout << "CGAL EPECK PASS\n";
+              return 0;
+          }
+          EOF
+          g++ -std=c++17 cgal_test.cpp -o cgal_test -lgmp -lmpfr
+          ./cgal_test
+
+      - name: Test S2 Geometry
+        run: |
+          cat > s2_test.cpp <<'EOF'
+          #include <s2/s2latlng.h>
+          #include <iostream>
+          int main() {
+              auto p = S2LatLng::FromDegrees(0, 0);
+              auto q = S2LatLng::FromDegrees(0, 90);
+              double d = p.GetDistance(q).degrees();
+              if (d < 89.999 || d > 90.001)
+                  return 1;
+              std::cout << "S2 Geometry PASS\n";
+              return 0;
+          }
+          EOF
+          g++ -std=c++17 s2_test.cpp -o s2_test -ls2
+          ./s2_test
+
+      - name: Test GeographicLib
+        run: |
+          cat > geo_test.cpp <<'EOF'
+          #include <GeographicLib/Geodesic.hpp>
+          #include <cmath>
+          #include <iostream>
+          int main() {
+              GeographicLib::Geodesic g(7645200.0, 0.0);
+              double s;
+              g.Inverse(0, 0, 0, 90, s);
+              double expected = 7645200.0 * std::acos(-1.0) / 2;
+              if (std::abs(s - expected) > 0.001)
+                  return 1;
+              std::cout << "GeographicLib PASS\n";
+              return 0;
+          }
+          EOF
+          g++ -std=c++17 geo_test.cpp -o geo_test -lGeographicLib
+          ./geo_test
