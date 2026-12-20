@@ -1,0 +1,111 @@
+name: ASTRAEA Exact Integration V0.111
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: O19-F Locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcgal-dev=5.6-1build3 libgmp-dev=2:6.3.0+dfsg-2ubuntu6.1 libmpfr-dev=4.2.1-1build1.1
+          dpkg-query -W libcgal-dev libgmp-dev libmpfr-dev
+          g++ --version
+          python3 --version
+      - name: O19-B to E Exact integration
+        run: |
+          set -euo pipefail
+          cat > reference.py <<'PYTHON'
+          import json, math, sys, platform
+          from fractions import Fraction as F
+          from pathlib import Path
+          V=[(1677262.8,-1604667.6),(1681485.3331117614,-1597492.8020065625),(1678945.5522468938,-1601808.3192969458)]
+          def area(v): return 
+sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(v,v[1:]+v[:1]))
+          def dense(v):
+           return [tuple(a[k]+(b[k]-a[k])*F(j,n) for k in range(2)) for a,b in zip(v,v[1:]+v[:1]) for n in [max(1,math.ceil(math.hypot(*(float(b[k]-a[k]) for k in range(2)))/1000))] for j in range(n)]
+          def encode(v): return [[[str(x.numerator),str(x.denominator)] for x in p] for p in v]
+          def decode(v): return [tuple(F(int(a),int(b)) for a,b in p) for p in v]
+          def orient(a,b,c): return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+          def hit(a,b,c,d):
+           def on(a,b,c): return 
+orient(a,b,c)==0 and all(min(a[k],b[k])<=c[k]<=max(a[k],b[k]) for k in range(2))
+           return (orient(a,b,c)*orient(a,b,d)<0 and orient(c,d,a)*orient(c,d,b)<0) or any([on(a,b,c),on(a,b,d),on(c,d,a),on(c,d,b)])
+          def simple(v):
+           n=len(v)
+           if len(set(v))!=n or area(v)==0:return False
+           for i in range(n):
+            a,b,c=v[i-1],v[i],v[(i+1)%n]
+            if orient(a,b,c)==0 and sum((a[k]-b[k])*(c[k]-b[k]) for k in range(2))>0:return False
+           return not any(hit(v[i],v[(i+1)%n],v[j],v[(j+1)%n]) for i in range(n) 
+for j in range(i+1,n) if j!=i+1 and (i,j)!=(0,n-1))
+
+          cases={'triangle':V,'square':[(0,0),(3000,0),(3000,3000),(0,3000)],'concave':[(0,0),(3000,0),(1000,1000),(0,3000)],'reverse':list(reversed(V)), 'thin':[(0,0),(3000,0),(3000,0.000001),(0,0.000001)],'collinear':[(0,0),(1000,0),(3000,0),(3000,3000),(0,3000)]}
+          expected={}
+          lines=[str(len(cases))]
+          for name,raw in cases.items():
+           v=[tuple(map(F,q)) for q in raw]; d=dense(v)
+           assert simple(v) and simple(d) and area(v)==area(d) and all(q in d 
+for q in v)
+           assert decode(json.loads(json.dumps(encode(d))))==d
+           expected[name]=encode(d)
+           lines.append(f'{name} {len(v)}')
+           for a,b in zip(v,v[1:]+v[:1]):
+            n=max(1,math.ceil(math.hypot(*(float(b[k]-a[k]) for k in range(2)))/1000))
+            lines.append(' '.join([str(a[0].numerator),str(a[0].denominator),str(a[1].numerator),str(a[1].denominator),str(n)]))
+          assert not simple([tuple(F(float(x)) for x in q) for q in dense([tuple(map(F,q)) for q in 
+V])])
+          for bad in [[(0,0),(2,2),(0,2),(2,0)],[(0,0),(2,0),(1,0),(2,2),(0,2)],[(0,0),(2,0),(2,0),(0,2)]]: assert not simple(bad)
+          Path('expected.json').write_text(json.dumps(expected))
+          Path('input.txt').write_text('\n'.join(lines)+'\n')
+          print('PYTHON: 6 positive cases, 4 negative cases PASS')
+          if '--compare' in sys.argv:
+           actual={}
+           for line in Path('actual.txt').read_text().splitlines():
+            name,x,y=line.split(); 
+actual.setdefault(name,[]).append(tuple(F(s) for s in (x,y)))
+           assert set(actual)==set(expected)
+           for name,points in actual.items():
+            assert points==decode(expected[name]),name
+            assert simple(points)
+            assert decode(json.loads(json.dumps(encode(points))))==points
+           print('CROSS ENGINE PASS:',sum(map(len,actual.values())),'vertices')
+           Path('evidence.json').write_text(json.dumps({'cases':len(actual),'vertices':sum(map(len,actual.values())),'comp
+arison':'PASS','final_gate':'NOT_PASSED'}))
+          PYTHON
+          cat > exact.cpp <<'CPP'
+          #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
+          #include <CGAL/Polygon_2.h>
+          #include <CGAL/number_utils.h>
+          #include <iostream>
+          #include <sstream>
+          #include <vector>
+          #include <type_traits>
+          #include <stdexcept>
+          using K=CGAL::Exact_predicates_exact_constructions_kernel;
+          using F=K::FT; using 
+P=K::Point_2;
+          F readf(){ std::string a,b; std::cin>>a>>b; using E=std::decay_t<decltype(CGAL::exact(F(0)))>; std::istringstream s(a+"/"+b); E q; s>>q; if(!s) throw std::runtime_error("parse"); return F(q); }
+          int main(){int count; if(!(std::cin>>count)) return 1; for(int c=0;c<count;c++){std::string name; int m; std::cin>>name>>m; std::vector<P> v,d; std::vector<int> ns; for(int i=0;i<m;i++){F x=readf(),y=readf(); int n; std::cin>>n; if(n<1)return 2; v.emplace_back(x,y); ns.push_back(n);} for(int i=0;i<m;i++){auto a=v[i],b=v[(i+1)%m]; for(int 
+j=0;j<ns[i];j++){F t=F(j)/F(ns[i]); d.emplace_back(a.x()+(b.x()-a.x())*t,a.y()+(b.y()-a.y())*t);}} CGAL::Polygon_2<K> a(v.begin(),v.end()),b(d.begin(),d.end()); if(!a.is_simple()||!b.is_simple()||a.area()==F(0)||a.area()!=b.area())return 3; for(auto q:d)std::cout<<name<<" "<<CGAL::exact(q.x())<<" "<<CGAL::exact(q.y())<<"\n"; } }
+          CPP
+          python3 reference.py
+          g++ -std=c++17 -O2 exact.cpp -o exact -lgmp -lmpfr
+          ./exact < input.txt > actual.txt
+          python3 reference.py --compare
+      - name: O19-G Evidence 
+gate
+        if: always()
+        run: |
+          python3 - <<'PYTHON'
+          import json, pathlib
+          p=pathlib.Path('evidence.json')
+          assert p.exists(), 'BLOCKED: missing cross-engine evidence'
+          r=json.loads(p.read_text())
+          assert r['comparison']=='PASS' and r['cases']==6 and r['vertices']>0
+          print('SYNTHETIC CANDIDATE REVIEW READY; NOT ENGINE APPROVAL')
+          print('CF-086 OPEN; FINAL VALIDATION GATE NOT PASSED')
+          PYTHON
