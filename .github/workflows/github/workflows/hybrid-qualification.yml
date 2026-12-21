@@ -1,0 +1,172 @@
+name: ASTRAEA Hybrid Qualification V0.112
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: O20-F Locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcgal-dev=5.6-1build3 libgmp-dev=2:6.3.0+dfsg-2ubuntu6.1 libmpfr-dev=4.2.1-1build1.1
+          dpkg-query -W libcgal-dev libgmp-dev libmpfr-dev
+          g++ --version
+      - name: O20-B to G Synthetic qualification
+        run: |
+          set -euo pipefail
+          cat > baseline.py <<'ASTRAEA_EOF'
+          import json, math, sys, platform
+          from fractions import Fraction as F
+          from pathlib import Path
+          V=[(1677262.8,-1604667.6),(1681485.3331117614,-1597492.8020065625),(1678945.5522468938,-1601808.3192969458)]
+          def area(v): return sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(v,v[1:]+v[:1]))
+          def dense(v):
+           return [tuple(a[k]+(b[k]-a[k])*F(j,n) for k in range(2)) for a,b in zip(v,v[1:]+v[:1]) for n in [max(1,math.ceil(math.hypot(*(float(b[k]-a[k]) for k in range(2)))/1000))] for j in range(n)]
+          def encode(v): return [[[str(x.numerator),str(x.denominator)] for x in p] for p in v]
+          def decode(v): return [tuple(F(int(a),int(b)) for a,b in p) for p in v]
+          def orient(a,b,c): return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+          def hit(a,b,c,d):
+           def on(a,b,c): return orient(a,b,c)==0 and all(min(a[k],b[k])<=c[k]<=max(a[k],b[k]) for k in range(2))
+           return (orient(a,b,c)*orient(a,b,d)<0 and orient(c,d,a)*orient(c,d,b)<0) or any([on(a,b,c),on(a,b,d),on(c,d,a),on(c,d,b)])
+          def simple(v):
+           n=len(v)
+           if len(set(v))!=n or area(v)==0:return False
+           for i in range(n):
+            a,b,c=v[i-1],v[i],v[(i+1)%n]
+            if orient(a,b,c)==0 and sum((a[k]-b[k])*(c[k]-b[k]) for k in range(2))>0:return False
+           return not any(hit(v[i],v[(i+1)%n],v[j],v[(j+1)%n]) for i in range(n) for j in range(i+1,n) if j!=i+1 and (i,j)!=(0,n-1))
+
+          cases={'triangle':V,'square':[(0,0),(3000,0),(3000,3000),(0,3000)],'concave':[(0,0),(3000,0),(1000,1000),(0,3000)],'reverse':list(reversed(V)), 'thin':[(0,0),(3000,0),(3000,0.000001),(0,0.000001)],'collinear':[(0,0),(1000,0),(3000,0),(3000,3000),(0,3000)]}
+          expected={}
+          lines=[str(len(cases))]
+          for name,raw in cases.items():
+           v=[tuple(map(F,q)) for q in raw]; d=dense(v)
+           assert simple(v) and simple(d) and area(v)==area(d) and all(q in d for q in v)
+           assert decode(json.loads(json.dumps(encode(d))))==d
+           expected[name]=encode(d)
+           lines.append(f'{name} {len(v)}')
+           for a,b in zip(v,v[1:]+v[:1]):
+            n=max(1,math.ceil(math.hypot(*(float(b[k]-a[k]) for k in range(2)))/1000))
+            lines.append(' '.join([str(a[0].numerator),str(a[0].denominator),str(a[1].numerator),str(a[1].denominator),str(n)]))
+          assert not simple([tuple(F(float(x)) for x in q) for q in dense([tuple(map(F,q)) for q in V])])
+          for bad in [[(0,0),(2,2),(0,2),(2,0)],[(0,0),(2,0),(1,0),(2,2),(0,2)],[(0,0),(2,0),(2,0),(0,2)]]: assert not simple(bad)
+          Path('expected.json').write_text(json.dumps(expected))
+          Path('input.txt').write_text('\n'.join(lines)+'\n')
+          print('PYTHON: 6 positive cases, 4 negative cases PASS')
+          if '--compare' in sys.argv:
+           actual={}
+           for line in Path('actual.txt').read_text().splitlines():
+            name,x,y=line.split(); actual.setdefault(name,[]).append(tuple(F(s) for s in (x,y)))
+           assert set(actual)==set(expected)
+           for name,points in actual.items():
+            assert points==decode(expected[name]),name
+            assert simple(points)
+            assert decode(json.loads(json.dumps(encode(points))))==points
+           print('CROSS ENGINE PASS:',sum(map(len,actual.values())),'vertices')
+           Path('evidence.json').write_text(json.dumps({'cases':len(actual),'vertices':sum(map(len,actual.values())),'comparison':'PASS','final_gate':'NOT_PASSED'}))
+          ASTRAEA_EOF
+          cat > qualify.py <<'ASTRAEA_EOF'
+          import json, time, tracemalloc, sys
+          from fractions import Fraction as F
+          from pathlib import Path
+
+          def ring(raw): return [tuple(map(F,p)) for p in raw]
+          def edges(v): return zip(v,v[1:]+v[:1])
+          def area(v): return sum(a[0]*b[1]-a[1]*b[0] for a,b in edges(v))
+          def orient(a,b,c): return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+          def on(a,b,p): return orient(a,b,p)==0 and all(min(x,y)<=z<=max(x,y) for x,y,z in zip(a,b,p))
+          def hit(a,b,c,d): return (orient(a,b,c)*orient(a,b,d)<0 and orient(c,d,a)*orient(c,d,b)<0) or any((on(a,b,c),on(a,b,d),on(c,d,a),on(c,d,b)))
+          def simple(v):
+           n=len(v)
+           return n>=3 and len(set(v))==n and area(v)!=0 and not any(orient(v[i-1],v[i],v[(i+1)%n])==0 and on(v[i-1],v[(i+1)%n],v[i])==False for i in range(n)) and not any(hit(a,b,c,d) for i,(a,b) in enumerate(edges(v)) for j,(c,d) in enumerate(edges(v)) if j>i+1 and (i,j)!=(0,n-1))
+          def inside(p,v):
+           if any(on(a,b,p) for a,b in edges(v)): return False
+           return sum((a[1]>p[1])!=(b[1]>p[1]) and p[0]<a[0]+(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1]) for a,b in edges(v))%2==1
+          def cross(v,w): return any(hit(a,b,c,d) for a,b in edges(v) for c,d in edges(w))
+          def polygon(rs):
+           o,*hs=rs
+           return all(simple(r) for r in rs) and all(inside(h[0],o) and not cross(o,h) for h in hs) and all(not cross(h,k) and not inside(h[0],k) and not inside(k[0],h) for i,h in enumerate(hs) for k in hs[i+1:])
+          def multi(ps): return all(polygon(p) for p in ps) and all(not cross(p[0],q[0]) and not inside(p[0][0],q[0]) and not inside(q[0][0],p[0]) for i,p in enumerate(ps) for q in ps[i+1:])
+          def dense(v,n): return [tuple(x+(y-x)*F(j,n) for x,y in zip(a,b)) for a,b in edges(v) for j in range(n)]
+          def encode(v): return [[[str(x.numerator),str(x.denominator)] for x in p] for p in v]
+          def decode(v): return [tuple(F(int(a),int(b)) for a,b in p) for p in v]
+          def rect(x,y,w,h): return ring([(x,y),(x+w,y),(x+w,y+h),(x,y+h)])
+          outer=rect(0,0,20,20); h1=rect(2,2,3,3); h2=rect(10,10,3,3); conc=ring([(0,0),(8,0),(8,3),(3,3),(3,8),(0,8)])
+          # Conservative qualification subset: disjoint component exteriors, strictly interior disjoint holes.
+          cases={'two_holes':[[outer,h1,h2]],'concave':[[conc]],'multi':[[outer,h1],[rect(30,0,5,5)]],'reverse':[[outer[::-1],h1[::-1]]],'thin':[[rect(10**16,0,F(1,100),5)]],'fraction':[[rect(F(1,3),F(2,7),F(4,9),F(5,11))]]}
+          neg={'outside_hole':[[outer,rect(21,1,2,2)]],'touch_hole':[[outer,rect(0,2,2,2)]],'overlap_holes':[[outer,h1,rect(3,3,4,4)]],'nested_holes':[[outer,h1,rect(3,3,1,1)]],'overlap_components':[[outer],[rect(19,19,4,4)]],'bowtie':[[ring([(0,0),(4,4),(0,4),(4,0)])]]}
+          expected={}; lines=[]; tests={}
+          for name,ps in cases.items():
+           ds=[[dense(r,3) for r in p] for p in ps]; tests[name]=multi(ps) and multi(ds)
+           for i,p in enumerate(ps):
+            for j,r in enumerate(p):
+             d=ds[i][j]; key=f'{name}_{i}_{j}'; tests[name] &= area(r)==area(d) and all(x in d for x in r) and decode(json.loads(json.dumps(encode(d))))==d
+             expected[key]=encode(d); lines.append(f'{key} {len(r)}'); lines.extend(' '.join([str(x.numerator),str(x.denominator),str(y.numerator),str(y.denominator),'3']) for x,y in r)
+          for name,ps in neg.items(): tests[name]=not multi(ps)
+          a,b=ring([(0,0),(7,3)]); left=[tuple(x+(y-x)*F(j,7) for x,y in zip(a,b)) for j in range(8)]; right=[tuple(x+(y-x)*F(j,7) for x,y in zip(b,a)) for j in range(8)]; tests['shared_reverse']=left==right[::-1]
+          # Both shared-edge orientations are also sent to CGAL as triangle rings.
+          for key,r in [('shared_a',[a,b,(F(0),F(9))]),('shared_b',[b,a,(F(9),F(-3))])]:
+           d=dense(r,7); expected[key]=encode(d); lines.append(f'{key} {len(r)}'); lines.extend(f'{x.numerator} {x.denominator} {y.numerator} {y.denominator} 7' for x,y in r)
+          tests['precision_reject']=not simple([tuple(F(float(x)) for x in p) for p in cases['thin'][0][0]])
+          assert all(tests.values()),tests
+          Path('expected.json').write_text(json.dumps(expected,sort_keys=True)); Path('input.txt').write_text(str(len(expected))+'\n'+'\n'.join(lines)+'\n')
+          # Independent analytic area oracle for axis-aligned fixtures; signed shoelace is not reused for expected values.
+          assert abs(area(outer))/2-abs(area(h1))/2-abs(area(h2))/2==382
+          assert abs(area(conc))/2==39
+          bench=[]
+          for n in (10,100,1000):
+           tracemalloc.start(); t=time.perf_counter(); d=dense(outer,n); elapsed=time.perf_counter()-t; _,peak=tracemalloc.get_traced_memory(); tracemalloc.stop(); assert area(d)==area(outer); bench.append(dict(vertices=len(d),seconds=elapsed,python_peak_bytes=peak))
+          report=dict(tests=tests,rings=len(expected),vertices=sum(map(len,expected.values())),benchmark=bench,scope='synthetic',cross_engine='NOT_RUN',final_gate='NOT_PASSED')
+          Path('local-evidence.json').write_text(json.dumps(report,indent=2)); print(json.dumps(report,indent=2))
+          ASTRAEA_EOF
+          cat > exact.cpp <<'ASTRAEA_EOF'
+          #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
+          #include <CGAL/Polygon_2.h>
+          #include <CGAL/number_utils.h>
+          #include <iostream>
+          #include <sstream>
+          #include <vector>
+          #include <type_traits>
+          #include <stdexcept>
+          using K=CGAL::Exact_predicates_exact_constructions_kernel;
+          using F=K::FT; using P=K::Point_2;
+          F readf(){ std::string a,b; std::cin>>a>>b; using E=std::decay_t<decltype(CGAL::exact(F(0)))>; std::istringstream s(a+"/"+b); E q; s>>q; if(!s) throw std::runtime_error("parse"); return F(q); }
+          int main(){int count; if(!(std::cin>>count)) return 1; for(int c=0;c<count;c++){std::string name; int m; std::cin>>name>>m; std::vector<P> v,d; std::vector<int> ns; for(int i=0;i<m;i++){F x=readf(),y=readf(); int n; std::cin>>n; if(n<1)return 2; v.emplace_back(x,y); ns.push_back(n);} for(int i=0;i<m;i++){auto a=v[i],b=v[(i+1)%m]; for(int j=0;j<ns[i];j++){F t=F(j)/F(ns[i]); d.emplace_back(a.x()+(b.x()-a.x())*t,a.y()+(b.y()-a.y())*t);}} CGAL::Polygon_2<K> a(v.begin(),v.end()),b(d.begin(),d.end()); if(!a.is_simple()||!b.is_simple()||a.area()==F(0)||a.area()!=b.area())return 3; for(auto q:d)std::cout<<name<<" "<<CGAL::exact(q.x())<<" "<<CGAL::exact(q.y())<<"\n"; } }
+          ASTRAEA_EOF
+          cat > verify.py <<'ASTRAEA_EOF'
+          import json
+          from fractions import Fraction as F
+          from pathlib import Path
+          r=json.loads(Path('local-evidence.json').read_text()); e=json.loads(Path('expected.json').read_text()); actual={}
+          for line in Path('actual.txt').read_text().splitlines():
+           k,x,y=line.split(); actual.setdefault(k,[]).append((F(x),F(y)))
+          assert set(actual)==set(e) and len(e)==13
+          for k,v in e.items(): assert actual[k]==[tuple(F(int(a),int(b)) for a,b in p) for p in v],k
+          assert sum(map(len,actual.values()))==r['vertices']==180 and len(r['tests'])==14 and all(r['tests'].values())
+          assert actual['shared_a'][:8]==actual['shared_b'][:8][::-1]
+          r.update(cross_engine='PASS',candidate='REVIEW_READY',engine_approval=False,cf086='OPEN'); Path('evidence.json').write_text(json.dumps(r,indent=2)); print('CROSS ENGINE PASS: 180 vertices; 13 rings; 14 reference checks'); print('REVIEW READY; NOT ENGINE APPROVAL; CF-086 OPEN; FINAL GATE NOT PASSED')
+          ASTRAEA_EOF
+          mkdir baseline
+          cp baseline.py baseline/reference.py
+          g++ -std=c++17 -O2 exact.cpp -o exact -lgmp -lmpfr
+          (cd baseline; python3 reference.py; ../exact < input.txt > actual.txt; python3 reference.py --compare)
+          python3 qualify.py
+          /usr/bin/time -v ./exact < input.txt > actual.txt
+          python3 verify.py
+      - name: O20-H Evidence gate
+        run: |
+          python3 -c 'import json; r=json.load(open("evidence.json")); assert r["cross_engine"]=="PASS" and r["vertices"]==180 and r["engine_approval"] is False and r["final_gate"]=="NOT_PASSED"; print("CANDIDATE REVIEW READY; NOT ENGINE APPROVAL")'
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astraea-v112-evidence
+          path: |
+            local-evidence.json
+            evidence.json
+            expected.json
+            actual.txt
+            baseline/evidence.json
